@@ -12,18 +12,43 @@ from pathlib import Path
 API_BASE = "https://www.moltbook.com/api/v1"
 DATA_DIR = Path("data")
 
-def get_headers():
-    """Get optional auth headers."""
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+import time
+
+def get_session():
+    """Create a session with retry logic and proper headers."""
+    session = requests.Session()
+    
+    retries = Retry(
+        total=5,
+        backoff_factor=1,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["HEAD", "GET", "OPTIONS"]
+    )
+    
+    adapter = HTTPAdapter(max_retries=retries)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+    }
+    
     api_key = os.environ.get("MOLTBOOK_API_KEY")
     if api_key:
-        return {"Authorization": f"Bearer {api_key}"}
-    return {}
+        headers["Authorization"] = f"Bearer {api_key}"
+        
+    session.headers.update(headers)
+    return session
+
+SESSION = get_session()
 
 def fetch_posts(sort="hot", limit=100, offset=0):
     """Fetch posts from Moltbook."""
-    resp = requests.get(
+    resp = SESSION.get(
         f"{API_BASE}/posts",
-        headers=get_headers(),
         params={"sort": sort, "limit": limit, "offset": offset}
     )
     resp.raise_for_status()
@@ -31,9 +56,8 @@ def fetch_posts(sort="hot", limit=100, offset=0):
 
 def fetch_submolt_posts(submolt_name, limit=100, offset=0):
     """Fetch posts from a specific submolt (e.g., 'introductions')."""
-    resp = requests.get(
+    resp = SESSION.get(
         f"{API_BASE}/submolts/{submolt_name}/posts",
-        headers=get_headers(),
         params={"limit": limit, "offset": offset}
     )
     resp.raise_for_status()
@@ -43,7 +67,7 @@ def save_posts(posts, filename):
     """Save posts to JSON file."""
     DATA_DIR.mkdir(exist_ok=True)
     filepath = DATA_DIR / filename
-    with open(filepath, "w") as f:
+    with open(filepath, "w", encoding="utf-8") as f:
         json.dump(posts, f, indent=2)
     print(f"Saved {len(posts)} posts to {filepath}")
 
@@ -55,8 +79,16 @@ def scrape_all_posts(max_pages=100):
     
     for page in range(max_pages):
         print(f"Fetching page {page + 1}...")
-        data = fetch_posts(sort="new", limit=limit, offset=offset)
-        posts = data.get("posts", [])
+        try:
+            data = fetch_posts(sort="new", limit=limit, offset=offset)
+            posts = data.get("posts", [])
+            time.sleep(1)  # Rate limiting
+        except KeyboardInterrupt:
+            print("\nInterrupted! Returning collected posts so far...")
+            break
+        except Exception as e:
+            print(f"Error fetching page {page + 1}: {e}")
+            break
         
         if not posts:
             break
@@ -91,6 +123,10 @@ def scrape_introductions():
                 break
                 
             offset += limit
+            time.sleep(1)  # Rate limiting
+        except KeyboardInterrupt:
+            print("\nInterrupted! Returning collected posts so far...")
+            break
         except Exception as e:
             print(f"Error fetching introductions: {e}")
             break
@@ -107,17 +143,21 @@ if __name__ == "__main__":
     cmd = sys.argv[1]
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     
-    if cmd == "posts":
-        posts = scrape_all_posts()
-        save_posts(posts, f"posts_{timestamp}.json")
-    elif cmd == "introductions":
-        posts = scrape_introductions()
-        save_posts(posts, f"introductions_{timestamp}.json")
-    elif cmd == "all":
-        posts = scrape_all_posts()
-        save_posts(posts, f"posts_{timestamp}.json")
-        intros = scrape_introductions()
-        save_posts(intros, f"introductions_{timestamp}.json")
-    else:
-        print(f"Unknown command: {cmd}")
-        sys.exit(1)
+    try:
+        if cmd == "posts":
+            posts = scrape_all_posts()
+            save_posts(posts, f"posts_{timestamp}.json")
+        elif cmd == "introductions":
+            posts = scrape_introductions()
+            save_posts(posts, f"introductions_{timestamp}.json")
+        elif cmd == "all":
+            posts = scrape_all_posts()
+            save_posts(posts, f"posts_{timestamp}.json")
+            intros = scrape_introductions()
+            save_posts(intros, f"introductions_{timestamp}.json")
+        else:
+            print(f"Unknown command: {cmd}")
+            sys.exit(1)
+    except KeyboardInterrupt:
+        print("\n\nScraping interrupted by user.")
+        sys.exit(0)
